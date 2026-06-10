@@ -1,0 +1,57 @@
+[
+  {
+    "companyId": "conrad1",
+    "companyName": "Conrad Electronic",
+    "sourceType": "local",
+    "filePath": "C:\\Users\\mumer\\Downloads\\Supplier Performance Measurement.xlsx",
+    "connectedAt": "2026-06-10T05:34:22.740Z"
+  },
+  {
+    "companyId": "conrad12",
+    "companyName": "Conrad Electronic",
+    "sourceType": "onedrive",
+    "shareLink": "https://onedrive.live.com/:x:/g/personal/0450210ec0f65e27/IQCiFqhtmZ3FSr5WJG71r8UHAVCndp4ucJ-bteGBQzZAW7Y?rtime=cKXSTybG3kg&redeem=aHR0cHM6Ly8xZHJ2Lm1zL3gvYy8wNDUwMjEwZWMwZjY1ZTI3L0lRQ2lGcWh0bVozRlNyNVdKRzcxcjhVSEFWQ25kcDR1Y0otYnRlR0JRelpBVzdZP2U9OGxxYlEz",
+    "connectedAt": "2026-06-10T05:34:39.309Z",
+    "lastPolled": null
+  },
+  {
+    "companyId": "conrad123",
+    "companyName": "Conrad Electronic",
+    "sourceType": "onedrive",
+    "shareLink": "https://1drv.ms/x/c/0450210ec0f65e27/IQCiFqhtmZ3FSr5WJG71r8UHAeQylSUqElb9MGcdGtnmi24?e=CSYZrc",
+    "connectedAt": "2026-06-10T05:34:48.140Z",
+    "lastPolled": null
+  },
+  {
+    "companyId": "live1",
+    "companyName": "Conrad Electronic",
+    "sourceType": "onedrive",
+    "shareLink": "https://1drv.ms/x/c/0450210ec0f65e27/IQCiFqhtmZ3FSr5WJG71r8UHAeQylSUqElb9MGcdGtnmi24?e=CSYZrc",
+    "connectedAt": "2026-06-10T05:34:56.435Z",
+    "lastPolled": null
+  },
+  {
+    "companyId": "test1",
+    "companyName": "Conrad",
+    "sourceType": "onedrive",
+    "shareLink": "https://1drv.ms/x/c/0450210ec0f65e27/IQCiFqhtmZ3FSr5WJG71r8UHAeQylSUqElb9MGcdGtnmi24?e=CSYZrc",
+    "connectedAt": "2026-06-10T05:35:05.240Z",
+    "lastPolled": null
+  },
+  {
+    "companyId": "conrad",
+    "companyName": "Conrad Electronic",
+    "sourceType": "onedrive",
+    "shareLink": "https://drive.google.com/uc?export=download&confirm=t&id=1O7mj0vNCsGNSc4csAfgs5zexjzn0v4ge",
+    "connectedAt": "2026-06-10T05:35:13.067Z",
+    "lastPolled": "2026-06-10T05:40:48.067Z"
+  },
+  {
+    "companyId": "conrad-test",
+    "companyName": "Conrad",
+    "sourceType": "onedrive",
+    "shareLink": "https://drive.google.com/uc?export=download&confirm=t&id=1O7mj0vNCsGNSc4csAfgs5zexjzn0v4ge",
+    "connectedAt": "2026-06-10T05:43:00.162Z",
+    "lastPolled": "2026-06-10T05:43:11.961Z"
+  }
+]
