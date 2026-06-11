@@ -1,12 +1,14 @@
 /**
- * index.js — Scorecard API (Live Connection Mode)
- * Works like Power BI — watches Excel on disk, auto-refreshes on change.
+ * index.js — Scorecard API (Zero Data Retention / Fully Stateless Mode)
+ *
+ * ✅ ZDR: No Excel files, hash files, or connections are ever written to disk.
+ *         All data lives exclusively in RAM. On server restart, connections
+ *         are lost — callers must re-POST /api/connect.
  */
 
 require('dotenv').config();
 const express = require('express');
 const cors    = require('cors');
-const watcher = require('./watcher');
 
 const app  = express();
 const PORT = process.env.PORT || 5000;
@@ -14,27 +16,28 @@ const PORT = process.env.PORT || 5000;
 app.use(cors());
 app.use(express.json());
 
-// ── Restore connections from last session ─────────────────────────────────────
-watcher.restoreConnections();
+// ✅ ZDR: No restoreConnections() — fully stateless on startup
 
 // ── Routes ────────────────────────────────────────────────────────────────────
 app.use('/api', require('./routes/scorecard'));
 
 app.get('/', (req, res) => {
   res.json({
-    name:    'Supplier Scorecard API — Live Connection',
-    version: '3.0.0',
+    name:    'Supplier Scorecard API — Zero Data Retention Mode',
+    version: '4.0.0',
     status:  'running',
-    concept: 'Like Power BI — connect Excel file path once, data stays live automatically',
+    zdr:     'Fully Stateless — no Excel files or hashes are written to disk. All data is held in RAM only.',
     howToConnect: {
       method: 'POST /api/connect',
       body: {
         companyId:   'conrad',
         companyName: 'Conrad Electronic',
-        filePath:    'C:\\Users\\user\\Documents\\Supplier Performance Measurement.xlsx',
+        sourceType:  'onedrive',
+        shareLink:   'https://drive.google.com/file/d/YOUR_FILE_ID/view',
       },
       thenAccess: 'GET /api/conrad/results',
     },
+    note: 'On server restart, all connections are cleared. Re-POST /api/connect to reconnect.',
   });
 });
 
@@ -43,13 +46,20 @@ app.use((err, req, res, next) => res.status(500).json({ success: false, error: e
 
 app.listen(PORT, () => {
   console.log('');
-  console.log(`  ✅ Scorecard API v3.0 — Live Connection Mode`);
+  console.log(`  ✅ Scorecard API v4.0 — Zero Data Retention Mode`);
   console.log(`  🌐 Running at http://localhost:${PORT}`);
   console.log('');
-  console.log('  📡 How it works (like Power BI):');
-  console.log('     1. POST /api/connect  { companyId, companyName, filePath }');
-  console.log('     2. API watches the Excel file on disk');
-  console.log('     3. Company edits Excel → API auto-refreshes within 2-3 sec');
-  console.log('     4. Dashboard always shows live data');
+  console.log('  🔒 ZDR Guarantees:');
+  console.log('     • No Excel files written to disk');
+  console.log('     • No hash files written to disk');
+  console.log('     • No connections.json written to disk');
+  console.log('     • All data held in RAM — purged on server restart');
+  console.log('');
+  console.log('  📡 How it works:');
+  console.log('     1. POST /api/connect  { companyId, companyName, sourceType, shareLink }');
+  console.log('     2. API downloads Excel into RAM, parses it, scores it');
+  console.log('     3. Raw Excel buffer is immediately released after scoring');
+  console.log('     4. Only computed scorecard JSON is held in memory');
+  console.log('     5. Dashboard always shows live data');
   console.log('');
 });
