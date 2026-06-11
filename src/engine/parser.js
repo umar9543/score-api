@@ -1,18 +1,32 @@
 /**
- * parser.js
- * Reads the Supplier Performance Measurement Excel from disk.
- * Builds vendor lookup maps from all 8 source sheets.
+ * parser.js — Zero Data Retention Edition
+ *
+ * Reads the Supplier Performance Measurement Excel.
+ * ✅ ZDR: Accepts either a file path (for local file watcher) OR an
+ *         in-memory Buffer (for remote OneDrive/Google Drive downloads).
+ *         No temporary files are written to disk.
  */
 
 const XLSX = require('xlsx');
 
 /**
- * Read the workbook and build lookup maps keyed by vendor number (string).
- * @param {string} filePath - Absolute path to the Excel file on disk
+ * Parse the workbook and build lookup maps keyed by vendor number (string).
+ *
+ * @param {string|Buffer} fileOrBuffer
+ *   - If string  → read from local disk path (used by local file watcher)
+ *   - If Buffer  → parse directly from memory (ZDR: used for OneDrive/GDrive)
  * @returns {object} lookups - { ceiBuying, ceeRetail, ceiProfit, ceeCm1, newItem, inspection, leadtime, service, results }
  */
-function parseWorkbook(filePath) {
-  const wb = XLSX.readFile(filePath, { cellFormula: false, cellHTML: false });
+function parseWorkbook(fileOrBuffer) {
+  let wb;
+
+  if (Buffer.isBuffer(fileOrBuffer)) {
+    // ✅ ZDR path: parse directly from in-memory buffer — no disk I/O
+    wb = XLSX.read(fileOrBuffer, { type: 'buffer', cellFormula: false, cellHTML: false });
+  } else {
+    // Local file watcher path: read from disk path as before
+    wb = XLSX.readFile(fileOrBuffer, { cellFormula: false, cellHTML: false });
+  }
 
   const lookups = {
     ceiBuying:  buildLookup(wb, 'CEI Buying',  0, 5),   // col A=key, col F(5)=rank
@@ -53,7 +67,6 @@ function buildLookup(wb, sheetName, keyIdx, valIdx) {
 /**
  * CEE Retail & CEE CM1: rank data is in columns L-O (index 11-14)
  * Col L = vendor no, Col O = rank
- * IMPORTANT: always read from row 2 (index 1) — the $ fix
  */
 function buildRankLookup(wb, sheetName) {
   const ws = wb.Sheets[sheetName];
