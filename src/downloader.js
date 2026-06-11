@@ -1,18 +1,14 @@
 /**
- * downloader.js
+ * downloader.js — Zero Data Retention Edition
+ *
  * Downloads Excel from OneDrive/SharePoint/Google Drive share links.
- * Uses browser-like headers + redirect following to bypass OneDrive's auth check.
- * Detects file changes via MD5 hash — only re-processes when file actually changed.
+ * ✅ ZDR: No files are ever written to disk.
+ *        Returns the raw file as an in-memory Buffer.
+ *        Change detection uses an in-memory MD5 hash comparison.
  */
 
 const axios  = require('axios');
 const crypto = require('crypto');
-const fs     = require('fs');
-const path   = require('path');
-const http   = require('https');
-
-const CACHE_DIR = path.join(__dirname, '../downloads');
-if (!fs.existsSync(CACHE_DIR)) fs.mkdirSync(CACHE_DIR, { recursive: true });
 
 // Real browser headers — OneDrive checks these
 const BROWSER_HEADERS = {
@@ -33,7 +29,6 @@ function toDirectDownloadUrl(shareLink) {
   const url = shareLink.trim();
 
   // ── Google Drive file (not Sheets) ─────────────────────────────────────────
-  // https://drive.google.com/file/d/FILE_ID/view → direct download
   if (url.includes('drive.google.com/file')) {
     const match = url.match(/\/d\/([a-zA-Z0-9_-]+)/);
     if (match) return `https://drive.google.com/uc?export=download&confirm=t&id=${match[1]}`;
@@ -53,16 +48,15 @@ function toDirectDownloadUrl(shareLink) {
 /**
  * Smart download: for OneDrive links, follow the full redirect chain
  * like a browser does to get past the auth check.
+ * ✅ ZDR: Returns { buffer, hash, changed, sizeKB } — no disk writes.
  */
-async function smartDownload(companyId, shareLink) {
+async function smartDownload(companyId, shareLink, lastHash = null) {
   const url = shareLink.trim();
-  const localPath = path.join(CACHE_DIR, `${companyId}.xlsx`);
-  const hashPath  = path.join(CACHE_DIR, `${companyId}.hash`);
 
   // ── Strategy 1: Direct download URL (Google Drive, plain URLs) ─────────────
   const directUrl = toDirectDownloadUrl(url);
   if (directUrl !== url || url.includes('docs.google.com') || url.includes('drive.google.com')) {
-    return await fetchFile(companyId, directUrl, localPath, hashPath);
+    return await fetchToBuffer(companyId, directUrl, lastHash);
   }
 
   // ── Strategy 2: OneDrive — try appending ?download=1 with browser headers ──
@@ -70,7 +64,7 @@ async function smartDownload(companyId, shareLink) {
     const downloadUrl = url + (url.includes('?') ? '&' : '?') + 'download=1';
     console.log(`[${companyId}] ⬇️  Trying OneDrive direct: ${downloadUrl}`);
     try {
-      return await fetchFile(companyId, downloadUrl, localPath, hashPath, BROWSER_HEADERS);
+      return await fetchToBuffer(companyId, downloadUrl, lastHash, BROWSER_HEADERS);
     } catch (e1) {
       console.log(`[${companyId}] ⚠️  Direct failed (${e1.message}). Trying Microsoft Shares API...`);
     }
@@ -81,7 +75,7 @@ async function smartDownload(companyId, shareLink) {
         .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
       const apiUrl = `https://api.onedrive.com/v1.0/shares/u!${base64}/root/content`;
       console.log(`[${companyId}] ⬇️  Trying Shares API...`);
-      return await fetchFile(companyId, apiUrl, localPath, hashPath, BROWSER_HEADERS);
+      return await fetchToBuffer(companyId, apiUrl, lastHash, BROWSER_HEADERS);
     } catch (e2) {
       console.log(`[${companyId}] ⚠️  Shares API failed (${e2.message}). Trying Graph API...`);
     }
@@ -92,7 +86,7 @@ async function smartDownload(companyId, shareLink) {
         .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
       const graphUrl = `https://graph.microsoft.com/v1.0/shares/u!${base64}/root/content`;
       console.log(`[${companyId}] ⬇️  Trying Graph API...`);
-      return await fetchFile(companyId, graphUrl, localPath, hashPath, BROWSER_HEADERS);
+      return await fetchToBuffer(companyId, graphUrl, lastHash, BROWSER_HEADERS);
     } catch (e3) {
       throw new Error(
         `Cannot download from OneDrive. All methods failed.\n` +
@@ -104,18 +98,25 @@ async function smartDownload(companyId, shareLink) {
   }
 
   // ── Fallback: try as-is ────────────────────────────────────────────────────
-  return await fetchFile(companyId, url, localPath, hashPath);
+  return await fetchToBuffer(companyId, url, lastHash);
 }
 
 /**
- * Actually fetch the file from a URL.
+ * Fetches a URL and returns the raw response as an in-memory Buffer.
+ * ✅ ZDR: No disk writes — all data stays in RAM.
+ *
+ * @param {string}  companyId    - Used only for logging
+ * @param {string}  downloadUrl  - URL to download from
+ * @param {string|null} lastHash - Previous MD5 hash for change detection (in-memory)
+ * @param {object}  extraHeaders - Optional extra headers
+ * @returns {{ buffer: Buffer, hash: string, changed: boolean, sizeKB: string }}
  */
-async function fetchFile(companyId, downloadUrl, localPath, hashPath, extraHeaders = {}) {
+async function fetchToBuffer(companyId, downloadUrl, lastHash = null, extraHeaders = {}) {
   const response = await axios.get(downloadUrl, {
-    responseType: 'arraybuffer',
-    timeout:      60000,
-    maxRedirects: 15,
-    headers:      { ...BROWSER_HEADERS, ...extraHeaders },
+    responseType:   'arraybuffer',
+    timeout:        60000,
+    maxRedirects:   15,
+    headers:        { ...BROWSER_HEADERS, ...extraHeaders },
     validateStatus: (s) => s < 400,
   });
 
@@ -132,25 +133,31 @@ async function fetchFile(companyId, downloadUrl, localPath, hashPath, extraHeade
     throw new Error(`File doesn't look like an Excel file (magic: ${magic})`);
   }
 
+  // ✅ ZDR: Change detection via in-memory hash comparison — no .hash file on disk
   const newHash = crypto.createHash('md5').update(buffer).digest('hex');
-  const oldHash = fs.existsSync(hashPath) ? fs.readFileSync(hashPath, 'utf-8') : null;
-  const changed = newHash !== oldHash;
+  const changed = newHash !== lastHash;
 
   if (changed) {
-    fs.writeFileSync(localPath, buffer);
-    fs.writeFileSync(hashPath, newHash);
-    console.log(`[${companyId}] ✅ Downloaded (${(buffer.length / 1024).toFixed(0)} KB). Hash: ${newHash.slice(0, 8)}...`);
+    console.log(`[${companyId}] ✅ Downloaded (${(buffer.length / 1024).toFixed(0)} KB). Hash: ${newHash.slice(0, 8)}... [held in RAM only]`);
   } else {
-    console.log(`[${companyId}] ✔️  No changes detected. Skipping re-process.`);
+    console.log(`[${companyId}] ✔️  No changes detected (hash match). Skipping re-process.`);
   }
 
-  return { filePath: localPath, hash: newHash, changed, sizeKB: (buffer.length / 1024).toFixed(0) };
+  // ✅ ZDR: Return buffer directly — no localPath, no disk write
+  return { buffer, hash: newHash, changed, sizeKB: (buffer.length / 1024).toFixed(0) };
 }
 
-async function downloadExcel(companyId, shareLink) {
+/**
+ * Public entry point: download an Excel from a share link into memory.
+ * @param {string}      companyId  - Used for logging
+ * @param {string}      shareLink  - Remote share URL
+ * @param {string|null} lastHash   - Previous in-memory hash for change detection
+ * @returns {{ buffer: Buffer, hash: string, changed: boolean, sizeKB: string }}
+ */
+async function downloadExcel(companyId, shareLink, lastHash = null) {
   console.log(`[${companyId}] ⬇️  Starting download: ${shareLink}`);
   try {
-    return await smartDownload(companyId, shareLink);
+    return await smartDownload(companyId, shareLink, lastHash);
   } catch (err) {
     throw new Error(err.message);
   }
