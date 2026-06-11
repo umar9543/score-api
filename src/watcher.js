@@ -1,9 +1,17 @@
 /**
- * watcher.js — Unified Live Connection Manager
+ * watcher.js — Zero Data Retention Edition
  *
  * Supports TWO source types:
- *   1. "onedrive"  — polls OneDrive/SharePoint share link every N minutes
+ *   1. "onedrive"  — polls OneDrive/SharePoint/Google Drive share link every N minutes
  *   2. "local"     — watches local/network file path with chokidar (dev/on-premise)
+ *
+ * ✅ ZDR (Fully Stateless):
+ *   - No Excel files are ever written to disk.
+ *   - No connections.json or any configuration file is written.
+ *   - Downloaded Excel is held as a Buffer in RAM, parsed, scored, and then
+ *     only the computed scorecard JSON is retained in the in-memory store.
+ *   - Change detection uses an in-memory MD5 hash (never written to a .hash file).
+ *   - On server restart, all connections and data are lost — callers must re-POST /api/connect.
  *
  * Works like Power BI:
  *   - Connect once → auto-refresh when data changes
@@ -11,21 +19,21 @@
  */
 
 const fs           = require('fs');
-const path         = require('path');
 const chokidar     = require('chokidar');
 const { downloadExcel }  = require('./downloader');
 const { parseWorkbook }  = require('./engine/parser');
 const { gradeSupplier }  = require('./engine/grader');
 const { calcScores }     = require('./engine/scorer');
 
-const CONN_FILE    = path.join(__dirname, '../connections.json');
 const POLL_INTERVAL_MS = (process.env.POLL_MINUTES || 5) * 60 * 1000; // default 5 min
 
-// In-memory store: { companyId: { meta, data, error, timer, watcher } }
+// ✅ ZDR: Volatile in-memory store only — lost on server restart by design.
+// Schema: { companyId: { meta, data, error, status, lastHash, timer, watcher } }
 const store = {};
 
-// ── Core: Process Excel file → build dashboard data ──────────────────────────
-function processFile(companyId, filePath) {
+// ── Core: Process Excel → build dashboard data ────────────────────────────────
+// Accepts either a local file path (string) or an in-memory Buffer (ZDR).
+function processFile(companyId, filePathOrBuffer) {
   const entry = store[companyId];
   if (!entry) return;
 
@@ -33,7 +41,7 @@ function processFile(companyId, filePath) {
   entry.status = 'processing';
 
   try {
-    const lookups   = parseWorkbook(filePath);
+    const lookups   = parseWorkbook(filePathOrBuffer);
     const vendors   = lookups.results;
     if (!vendors.length) throw new Error('No suppliers found in Excel.');
 
@@ -64,6 +72,7 @@ function processFile(companyId, filePath) {
       { tier: 'At Risk',            count: summary.atRisk,             pct: +((summary.atRisk             / total * 100).toFixed(1)) },
     ];
 
+    // ✅ ZDR: Only the computed scorecard JSON is kept — not the raw Excel buffer
     entry.data = {
       companyId,
       companyName:      entry.meta.companyName,
@@ -88,16 +97,26 @@ function processFile(companyId, filePath) {
   }
 }
 
-// ── OneDrive / SharePoint: poll on schedule ───────────────────────────────────
+// ── OneDrive / SharePoint / Google Drive: poll on schedule ───────────────────
 async function pollOneDrive(companyId) {
   const entry = store[companyId];
   if (!entry) return;
 
   try {
-    const { filePath, changed } = await downloadExcel(companyId, entry.meta.shareLink);
-    if (changed || !entry.data) {  // always process if data not yet loaded (e.g. after restart)
-      processFile(companyId, filePath);
+    // ✅ ZDR: Pass in-memory lastHash for change detection — no .hash file read from disk
+    const { buffer, hash, changed } = await downloadExcel(
+      companyId,
+      entry.meta.shareLink,
+      entry.lastHash || null    // in-memory hash from previous poll
+    );
+
+    if (changed || !entry.data) {
+      // ✅ ZDR: Pass Buffer directly to parser — no intermediate disk write
+      processFile(companyId, buffer);
+      // Store the new hash in memory only
+      entry.lastHash = hash;
     }
+
     entry.meta.lastPolled = new Date().toISOString();
   } catch (err) {
     entry.error  = err.message;
@@ -107,6 +126,7 @@ async function pollOneDrive(companyId) {
 }
 
 // ── Local / Network file: watch with chokidar ─────────────────────────────────
+// (Local mode still reads from disk path — only remote mode is affected by ZDR)
 function watchLocalFile(companyId, filePath) {
   const w = chokidar.watch(filePath, {
     persistent: true, ignoreInitial: true,
@@ -114,7 +134,7 @@ function watchLocalFile(companyId, filePath) {
   });
   w.on('change', () => {
     console.log(`[${companyId}] 📝 File changed on disk. Auto-refreshing...`);
-    processFile(companyId, filePath);
+    processFile(companyId, filePath); // Local file: pass path as before
   });
   w.on('unlink', () => {
     store[companyId].error  = 'File was deleted from disk.';
@@ -128,15 +148,20 @@ function watchLocalFile(companyId, filePath) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Connect via OneDrive / SharePoint share link.
+ * Connect via OneDrive / SharePoint / Google Drive share link.
+ * ✅ ZDR: No disk writes — connection meta and data held in RAM only.
  */
 async function connectOneDrive(companyId, companyName, shareLink) {
-  // Stop existing if reconnecting
   _cleanup(companyId);
 
   store[companyId] = {
-    meta:   { companyId, companyName, sourceType: 'onedrive', shareLink, connectedAt: new Date().toISOString(), lastPolled: null },
-    data:   null, error: null, status: 'connecting', timer: null, watcher: null,
+    meta:     { companyId, companyName, sourceType: 'onedrive', shareLink, connectedAt: new Date().toISOString(), lastPolled: null },
+    data:     null,
+    error:    null,
+    status:   'connecting',
+    lastHash: null,  // ✅ ZDR: hash lives here in memory, not on disk
+    timer:    null,
+    watcher:  null,
   };
 
   // Initial download + process
@@ -146,13 +171,15 @@ async function connectOneDrive(companyId, companyName, shareLink) {
   const timer = setInterval(() => pollOneDrive(companyId), POLL_INTERVAL_MS);
   store[companyId].timer = timer;
 
-  console.log(`[${companyId}] ⏰ Polling every ${process.env.POLL_MINUTES || 5} min: ${shareLink}`);
-  saveConnections();
+  console.log(`[${companyId}] ⏰ Polling every ${process.env.POLL_MINUTES || 5} min (ZDR: no disk writes)`);
+
+  // ✅ ZDR: No saveConnections() call — no disk write
   return store[companyId];
 }
 
 /**
  * Connect via local / network file path.
+ * (Local file source — file is read from disk but no copies are made.)
  */
 function connectLocal(companyId, companyName, filePath) {
   _cleanup(companyId);
@@ -160,13 +187,19 @@ function connectLocal(companyId, companyName, filePath) {
   if (!fs.existsSync(filePath)) throw new Error(`File not found: ${filePath}`);
 
   store[companyId] = {
-    meta:   { companyId, companyName, sourceType: 'local', filePath, connectedAt: new Date().toISOString() },
-    data:   null, error: null, status: 'connecting', timer: null, watcher: null,
+    meta:     { companyId, companyName, sourceType: 'local', filePath, connectedAt: new Date().toISOString() },
+    data:     null,
+    error:    null,
+    status:   'connecting',
+    lastHash: null,
+    timer:    null,
+    watcher:  null,
   };
 
   processFile(companyId, filePath);
   store[companyId].watcher = watchLocalFile(companyId, filePath);
-  saveConnections();
+
+  // ✅ ZDR: No saveConnections() call — no disk write
   return store[companyId];
 }
 
@@ -197,31 +230,10 @@ function _cleanup(companyId) {
   delete store[companyId];
 }
 
-function disconnect(companyId) { _cleanup(companyId); saveConnections(); }
-
-// ── Persist connections (survive server restart) ──────────────────────────────
-function saveConnections() {
-  const data = Object.values(store).map(e => e.meta);
-  fs.writeFileSync(CONN_FILE, JSON.stringify(data, null, 2));
+function disconnect(companyId) {
+  _cleanup(companyId);
+  // ✅ ZDR: No saveConnections() — nothing persisted to disk
+  console.log(`[${companyId}] 🔌 Disconnected. All data purged from memory.`);
 }
 
-async function restoreConnections() {
-  if (!fs.existsSync(CONN_FILE)) return;
-  try {
-    const saved = JSON.parse(fs.readFileSync(CONN_FILE, 'utf-8'));
-    console.log(`[startup] Restoring ${saved.length} connection(s)...`);
-    for (const c of saved) {
-      if (c.sourceType === 'onedrive') {
-        await connectOneDrive(c.companyId, c.companyName, c.shareLink).catch(e =>
-          console.error(`[startup] Failed to restore ${c.companyId}:`, e.message)
-        );
-      } else if (c.sourceType === 'local' && fs.existsSync(c.filePath)) {
-        connectLocal(c.companyId, c.companyName, c.filePath);
-      }
-    }
-  } catch (e) {
-    console.error('[startup] Failed to restore:', e.message);
-  }
-}
-
-module.exports = { connectOneDrive, connectLocal, getData, listAll, disconnect, saveConnections, restoreConnections };
+module.exports = { connectOneDrive, connectLocal, getData, listAll, disconnect };
